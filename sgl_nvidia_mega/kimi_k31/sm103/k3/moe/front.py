@@ -5,12 +5,15 @@ and the latent shard into a multicast mailbox row; the routing kernel polls all 
 logits, ranks the top16 (sigmoid + bias, renormalized) and Lamport-copies the latent."""
 
 import functools
+import logging
 
 import cutlass as c
 import cutlass.cute as cute
 import torch
 from cutlass import Int32, Uint32, Uint64
 from cutlass.cute.runtime import make_fake_stream
+
+from sgl_nvidia_mega.common.cute_cache import cached_compile, compile_factory
 
 from ..common.host import fake, stream, to_cute
 from ..common.mailbox import (
@@ -531,6 +534,7 @@ def front_geometry(batch, n, ks, kb=None, tg=None, rt=None, ch=None):
 
 
 @functools.cache
+@compile_factory
 def compile_route(
     batch,
     shared,
@@ -564,10 +568,11 @@ def compile_route(
     args += (fake((batch, shared)), *(f32(v) for v in (1, 4, 25)))
     args += (fake((PLAN_BYTES,), None, c.Uint8),) * plan + (make_fake_stream(),)
     with torch.accelerator.device_index(device):
-        return cute.compile(kernel, *args)
+        return cached_compile(kernel, *args)
 
 
 @functools.cache
+@compile_factory
 def compile_publish(n, split, valid, batch, device, ks, geometry=None):
     """Front GEMM that only publishes; routing then runs in the polled kernel."""
     rt, kq, staged, tg, ch = geometry or front_geometry(batch, n, ks)
@@ -578,7 +583,11 @@ def compile_publish(n, split, valid, batch, device, ks, geometry=None):
     args: tuple = (fake((batch, 7168)), fake((n, 7168)), fake((1, 64, width)))
     args += (c.Int64(0), c.Int32(0), c.Int32(0), fake((batch, 896), None, c.Float32))
     with torch.accelerator.device_index(device):
-        return cute.compile(kernel, *args, make_fake_stream())
+        return cached_compile(kernel, *args, make_fake_stream())
+
+
+logger = logging.getLogger(__name__)
+_DPUSH_LOGGED = []
 
 
 class SharedFront:
@@ -623,6 +632,7 @@ class SharedFront:
             self.merged_args = to_cute(self.merged_maps, 64), to_cute(self.unused)
             geometry = (n, n - shard, valid, box.buffer.shape[-1])
         self.plans: dict[int, tuple] = {}
+        self.pushed: dict[int, tuple] = {}  # prepare_push
         for b in batches:
             views = tuple(t[:b] for t in storage)
             logits, gate, ids, weights, h, _, latent = map(to_cute, views)
@@ -679,6 +689,52 @@ class SharedFront:
         route(*args, *extra, s)
         return views[2], views[3], views[6]
 
+    def prepare_push(self, tail, free_sms=None):
+        """Batches whose split-K shared down GEMM stores its rows into the tail's RS mailboxes
+        itself (``PreparedProjection.run_push``) instead of a push launch after it: the same
+        bytes in the same slots. Applies where the tail takes the shared rows through RS
+        mailboxes (``tail.pushers``), the shared expert is the split-K chain and the down
+        tactic has the peer-storing variant (split 1, BF16); other published batches keep
+        the push launch after the GEMM.
+        Ordering: layer o's RS parity is re-armed by tail o + 1 (its re-arm fence) and
+        written next by layer o + 3's down GEMM, whose side stream starts after that
+        layer's o-proj; that o-proj's all-reduce needs every peer's o-proj of the same
+        layer, which runs after griddepcontrol waits that include the re-arming tail's
+        completion. So a peer store cannot precede the re-arm it overwrites.
+        ``free_sms[b]``: the SMs the down GEMM has while it runs beside B{b}'s experts; with
+        fewer than its tiles, its tiles share that many persistent CTAs (no waves)."""
+        self.pushed = {}
+        tp = 6144 // self.shared
+        free_sms = free_sms or {}
+        for b in self.plans:
+            if b in tail.pushers and self.chained(b) and self.down.pushable(b):
+                self.pushed[b] = self.down.push_kernel(b, tp, free_sms.get(b))
+        if not _DPUSH_LOGGED:  # once, not per layer
+            _DPUSH_LOGGED.append(True)
+            # chained batches the peer-storing GEMM does not cover; fused batches store
+            # the rows in the fused kernel
+            launched = sorted(
+                b for b in tail.pushers if b not in self.pushed and self.chained(b)
+            )
+            persistent = {
+                b: self.down.persistent_ctas(b, free_sms.get(b)) for b in self.pushed
+            }
+            logger.info(
+                "NVIDIA megakernel: shared down rows peer-stored into the tail RS mailboxes "
+                "B%s; push launch after the down GEMM B%s; persistent down CTAs %s",
+                sorted(self.pushed),
+                launched,
+                {b: n for b, n in persistent.items() if n},
+            )
+
+    def down_rows(self, h, rows, tail):
+        """The split-K shared down rows into ``rows`` and the tail's RS mailboxes."""
+        if rows.shape[0] in self.pushed:
+            code, ring = self.pushed[rows.shape[0]], (*tail.ring, Int32(CAP))
+            return self.down.run_push(code, h, rows, tail.peers, *ring)
+        tail.push(self.down.run(h, rows))
+        return rows
+
     def merged_batch(self, batch):
         return batch in self.merged
 
@@ -708,9 +764,7 @@ class SharedFront:
             return views[5], lambda: down(args[7], maps, *mailbox, stream(self.device))
         self.gate_up.run(x, views[1])
         situ(*args, s)
-        shared = self.down.run(views[4], views[5])
-        tail.push(shared)
-        return shared, None
+        return self.down_rows(views[4], views[5], tail), None
 
     def shared_halves(self, x, tail):
         """The split-K chain of a chained batch in two launches, each on the stream current
@@ -723,6 +777,6 @@ class SharedFront:
             situ(*args, stream(self.device))
 
         def down():
-            tail.push(self.down.run(views[4], views[5]))
+            self.down_rows(views[4], views[5], tail)
 
         return views[5], gate, down

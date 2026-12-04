@@ -24,6 +24,7 @@ def _load():
         cuda_wrappers=[
             ("run", "k31_index_q::Binding::run"),
             ("run_copy", "k31_index_q::Binding::run_copy"),
+            ("run_qf", "k31_index_q::Binding::run_qf"),
         ],
         extra_include_paths=[str(Path(sglang.__file__).parent / "kernels/jit/csrc")],
     )
@@ -69,4 +70,31 @@ class FusedIndexQuery:
                 padded_query.view(torch.uint8).reshape(padded_query.shape[0], -1),
                 mla_query.shape[1],
             )
+        return self.query.view(torch.float8_e4m3fn), self.gates
+
+    def run_qf(self, projected, key_col, gate_col, slots, cache, key_norm, dcp=(1, 0)):
+        """Query-front form (index_q.cuh kQF, sparse verify): ``projected`` [rows, pitch] also holds the index-K rows
+        at [key_col, key_col + 128) and the head-gate logits at [gate_col, gate_col + 32), both BF16 outputs of the
+        input projection. Also stores the rows' index-K into ``cache`` [pages, 64 * 132] at ``slots`` (int64; a
+        negative slot skips; under ``dcp`` = (size, rank) only the slots this rank owns, at slot // size), with
+        ``key_norm`` = (FP32 weight [128], FP32 bias [128], eps), as LayerNorm + fused_store_index_k_cache do."""
+        w = self.weights
+        gamma, beta, eps = key_norm
+        self.module.run_qf(
+            projected,
+            w.query_norm,
+            w.query,
+            self.query,
+            self.gates.view(-1, 32),
+            float(w.epsilon),
+            int(key_col),
+            int(gate_col),
+            slots,
+            cache,
+            gamma,
+            beta,
+            float(eps),
+            int(dcp[0]),
+            int(dcp[1]),
+        )
         return self.query.view(torch.float8_e4m3fn), self.gates

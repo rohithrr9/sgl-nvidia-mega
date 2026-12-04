@@ -182,6 +182,9 @@ SGLANG_MIRRORS = {
         # sgl-project/sglang#46822 (the eager idle skip moved into _skips_eager_idle
         # and extended to ROCm; CUDA unchanged)
         "fd58b4f42917fff9",
+        # sgl-project/sglang#34394 (the indexer fusion and its graph head-gate scale
+        # gated on CUDA for ROCm; CUDA unchanged)
+        "4c7b80c1cccbcb50",
     ),
     "srt/layers/attention/dsa/dsa_indexer.py:Indexer._fused_q_prepare_and_store": (
         "6ac8fd1c71413a93",

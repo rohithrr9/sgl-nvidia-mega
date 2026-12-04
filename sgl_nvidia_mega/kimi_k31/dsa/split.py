@@ -97,7 +97,8 @@ class LocalIndexer:
         )
         self.prepared_for = step
 
-    def run(self, query, gates, cache, table, step):
+    def run(self, query, gates, cache, table, step, scored=None):
+        """``scored``: an event recorded once the local scoring is enqueued, before the candidate top-k."""
         import deep_gemm
         from sglang.kernels.ops.attention.dsa.paged_mqa_logits import (
             _restore_row_stride,
@@ -119,6 +120,8 @@ class LocalIndexer:
             clean_logits=False,
         )
         self.scores = _restore_row_stride(scores)
+        if scored is not None:
+            scored.record()
         topk_transform_paged_candidates_v2(
             self.scores,
             self.local_lengths,

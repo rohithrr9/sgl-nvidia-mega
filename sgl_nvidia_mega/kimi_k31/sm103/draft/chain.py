@@ -27,11 +27,12 @@ from functools import cache
 from typing import Callable, Optional
 
 import cutlass
-import cutlass.cute as cute
 import torch
 import torch.distributed as dist
 import torch.distributed._symmetric_memory as symm_mem
 from cutlass.cute.runtime import make_fake_stream
+
+from sgl_nvidia_mega.common.cute_cache import cached_compile, compile_factory
 
 from ..k3.common.host import (
     architecture,
@@ -243,6 +244,7 @@ class DraftComm:
 
 
 @cache
+@compile_factory
 def compile_fused(
     k, silu, tokens, tp, deadline_ns=0, has_delta=True, permuted=False, delay_ns=0
 ):
@@ -262,25 +264,27 @@ def compile_fused(
         permuted=permuted,
         delay_ns=delay_ns,
     )
-    return cute.compile(
+    return cached_compile(
         kernel, x, w, box, mc, slot, delta, base, *rows, make_fake_stream()
     )
 
 
 @cache
+@compile_factory
 def compile_conv(arch):
     base = fake((2 * TAPS, HIDDEN), (HIDDEN, 1), torch.float32)
     args = (dynamic_fake(2), dynamic_fake(2), base, dynamic_fake(2))
-    return cute.compile(
+    return cached_compile(
         ConvPrepare(), *args, make_fake_stream(), options=f"--gpu-arch={arch}"
     )
 
 
 @cache
+@compile_factory
 def compile_norm(arch):
     args = (dynamic_fake(2), fake((HIDDEN,), (1,)), dynamic_fake(2), dynamic_fake(2))
     args += (cutlass.Float32(1e-6),)
-    return cute.compile(
+    return cached_compile(
         RowNorm(), *args, make_fake_stream(), options=f"--gpu-arch={arch}"
     )
 

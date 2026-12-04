@@ -243,7 +243,11 @@ class DraftMlaQuery(MlaQuery):
                         b = (z[n][2 * s], z[n][2 * s + 1])
                         mma_into(acc[m * 3 + n, None], a, b, bf16=True)
         cute.arch.sync_threads()
-        cute.arch.cluster_arrive_relaxed()  # x is consumed: peers may fill qn
+        # x is consumed: peers may fill qn. They fill it with async-proxy DSMEM bulk copies over rows
+        # this CTA read through the generic proxy, so the reads are fenced against the async proxy
+        # and the arrival releases them (a relaxed arrival does not order this write-after-read).
+        cute.arch.fence_proxy("async.shared", space="cta")
+        cute.arch.cluster_arrive()
         for i in cutlass.range_constexpr(MT * 12):
             red[warp, i, lane] = acc[i // 4, i % 4]
         cute.arch.sync_threads()

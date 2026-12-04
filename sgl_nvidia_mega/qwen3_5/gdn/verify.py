@@ -139,7 +139,11 @@ SGLANG_MIRRORS = {
     # sgl-project/sglang#39595 passes the FlyDSL prefill metadata in the prefill arm only.
     # sgl-project/sglang#44195 changes the prefill arm's track snapshot only.
     # sgl-project/sglang#42388 adds lossless tuple verify only when ReplaySSM is off (this spec requires ReplaySSM).
-    "srt/layers/attention/linear/gdn_backend.py:GDNAttnBackend.forward_extend": "3ea1a8e0a1b5c8c2",
+    # sgl-project/sglang#52974 casts tracked activations to the conv-state dtype (a no-op when they match).
+    "srt/layers/attention/linear/gdn_backend.py:GDNAttnBackend.forward_extend": (
+        "3ea1a8e0a1b5c8c2",
+        "3934190b77b77393",
+    ),
     # Importing the ReplaySSM kernel from fla/ and, after sgl-project/sglang#45112, from
     # linear/; the first goes once all supported SGLangs have the move
     "srt/layers/attention/linear/gdn_backend.py:GDNAttnBackend._replayssm_target_verify": "2aec3b7168214c1d",

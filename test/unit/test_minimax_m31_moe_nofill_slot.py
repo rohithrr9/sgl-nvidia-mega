@@ -44,6 +44,7 @@ from sglang.srt.layers.moe.token_dispatcher.standard import (  # noqa: E402
     StandardDispatchOutput,
 )
 from sglang.srt.layers.moe.topk import StandardTopKOutput  # noqa: E402
+from sglang.srt.layers.moe.utils import MoeA2ABackend  # noqa: E402
 from sglang.srt.layers.quantization.compressed_tensors.compressed_tensors import (  # noqa: E402
     CompressedTensorsFusedMoEMethod,
 )
@@ -458,6 +459,7 @@ class Moe(MiniMaxM3MoE):
         torch.nn.Module.__init__(self)
         self.trace, self.streams = trace, streams
         self.alt_stream = streams.alt if alt else None
+        self.moe_a2a_backend = MoeA2ABackend.NONE
         self.num_fused_shared_experts = 0
         self.shared_experts = Shared(trace, streams)
         self.experts = Experts(trace, streams, seed=seed, **experts_kw)

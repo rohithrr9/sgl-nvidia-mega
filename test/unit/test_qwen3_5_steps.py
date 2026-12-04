@@ -167,6 +167,7 @@ def _moe_block(log, x, *, alt_stream=True, shared=True, deferred_ok=True):
     )
     mlp.__dict__.update(
         alt_stream=_Stream("alt", log) if alt_stream else None,
+        moe_a2a_backend=_Callable(None, **_NO_A2A),
         reduce_results=False,
         enable_shared_expert_fusion=False,
         _use_mega_moe=False,
